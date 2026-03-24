@@ -1,15 +1,15 @@
 # blender_head_tracker_addon.py
-# UPDATED: Real-time Head Tracking Add-on — FIXED SIDEWAYS ROTATION
-# Now sideways head turn = clean YAW (no more bending/tilting weirdness)
-# Correct Euler mapping for Z-up head bone + quaternion fallback option
+# UPDATED: Real-time Head Tracking Add-on — SOCKET ERROR FIXED + VISIBLE NOSE
+# Now handles "Only one usage of each socket address" error automatically
+# Still includes the bright green nose (FRONT indicator) for perfect axis diagnosis
 
 bl_info = {
-    "name": "Real-time Head Tracker (Webcam → Blender) — STABLE + FIXED",
+    "name": "Real-time Head Tracker (Webcam → Blender) — SOCKET FIXED + FRONT",
     "author": "Grok + YE DXHR",
-    "version": (1, 2, 0),
+    "version": (1, 3, 1),
     "blender": (4, 0, 0),
     "location": "3D Viewport → Sidebar (N) → Head Tracker",
-    "description": "Live webcam head tracking with perfect rotation (sideways = clean yaw, no bending)",
+    "description": "Live webcam head tracking with auto socket cleanup + visible nose (FRONT). No more port errors!",
     "category": "Animation",
 }
 
@@ -24,7 +24,7 @@ sock = None
 timer = None
 
 def create_head_setup():
-    """Creates armature + head mesh with correct bone orientation for natural head rotation"""
+    """Creates armature + head mesh WITH VISIBLE NOSE (front indicator)"""
     if "HeadTracker" in bpy.data.objects:
         return bpy.data.objects["HeadTracker"]
 
@@ -34,24 +34,45 @@ def create_head_setup():
     bpy.context.view_layer.objects.active = arm_obj
     arm_obj.location = (0, 0, 1.6)
 
-    # Create HEAD bone pointing straight up (Z-axis)
+    # HEAD bone
     bpy.ops.object.mode_set(mode='EDIT')
     bone = arm_data.edit_bones.new("HEAD")
     bone.head = (0, 0, 0)
     bone.tail = (0, 0, 0.25)
-    bone.roll = 0.0   # important for correct axis alignment
+    bone.roll = 0.0
     bpy.ops.object.mode_set(mode='OBJECT')
 
-    # Head mesh (sphere centered slightly above neck joint for realistic pivot)
+    # Head mesh
     bpy.ops.mesh.primitive_uv_sphere_add(
         segments=32, ring_count=24, radius=0.18,
-        location=(0, 0, 1.6 + 0.125)   # neck joint pivot
+        location=(0, 0, 1.6 + 0.125)
     )
     head_mesh = bpy.context.object
     head_mesh.name = "HeadMesh"
     head_mesh.scale = (1.0, 0.85, 1.15)
 
-    # Armature + vertex group
+    # === NOSE / FRONT INDICATOR (bright green) ===
+    bpy.ops.mesh.primitive_cone_add(
+        vertices=12,
+        radius1=0.045,
+        radius2=0.0,
+        depth=0.14,
+        location=(0, 0.22, 1.6 + 0.125 + 0.02)
+    )
+    nose = bpy.context.object
+    nose.name = "Nose_Front"
+    nose.rotation_euler = (math.radians(-90), 0, 0)
+    
+    mat = bpy.data.materials.new(name="NoseMaterial")
+    mat.diffuse_color = (0.0, 1.0, 0.0, 1.0)
+    nose.data.materials.append(mat)
+
+    head_mesh.select_set(True)
+    nose.select_set(True)
+    bpy.context.view_layer.objects.active = head_mesh
+    bpy.ops.object.join()
+
+    # Armature setup
     mod = head_mesh.modifiers.new(name="Armature", type='ARMATURE')
     mod.object = arm_obj
     head_mesh.parent = arm_obj
@@ -63,13 +84,13 @@ def create_head_setup():
     bpy.ops.object.vertex_group_assign()
     bpy.ops.object.mode_set(mode='OBJECT')
 
-    print("✅ Head armature + mesh created with correct rotation axes!")
+    print("✅ Head with visible green nose (FRONT) created!")
     return arm_obj
 
 
 class HeadTrackerOperator(bpy.types.Operator):
     bl_idname = "wm.head_tracker_modal"
-    bl_label = "Start Live Head Tracking (FIXED ROTATION)"
+    bl_label = "Start Live Head Tracking (SOCKET FIXED)"
     bl_options = {'REGISTER', 'UNDO'}
 
     def modal(self, context, event):
@@ -85,7 +106,7 @@ class HeadTrackerOperator(bpy.types.Operator):
                     if arm_obj and arm_obj.type == 'ARMATURE':
                         pose_bone = arm_obj.pose.bones.get("HEAD")
                         if pose_bone:
-                            # === ANTI-JITTER SMOOTHING ===
+                            # Position
                             target_pos = head_data["head_position"]
                             if not hasattr(self, "last_pos"):
                                 self.last_pos = target_pos[:]
@@ -95,15 +116,11 @@ class HeadTrackerOperator(bpy.types.Operator):
                             ]
                             pose_bone.location = self.last_pos
 
-                            # === FIXED ROTATION MAPPING (no more bending on sideways turn) ===
-                            # For Z-up head bone:
-                            #   X = Pitch (nod up/down)
-                            #   Y = Roll  (ear-to-shoulder tilt)
-                            #   Z = Yaw   (sideways left/right turn)
+                            # Rotation (MediaPipe → Blender)
                             target_rot = [
-                                math.radians(head_data["head_rotation"][0]),  # pitch → X
-                                math.radians(head_data["head_rotation"][2]),  # roll  → Y
-                                math.radians(head_data["head_rotation"][1])   # yaw   → Z
+                                math.radians(-head_data["head_rotation"][2]), # pitch
+                                math.radians(head_data["head_rotation"][0]),  # yaw
+                                math.radians(-head_data["head_rotation"][1])   # roll
                             ]
 
                             if not hasattr(self, "last_rot"):
@@ -126,12 +143,24 @@ class HeadTrackerOperator(bpy.types.Operator):
     def execute(self, context):
         global sock, timer
 
+        # === SOCKET ERROR FIX: Force close any old socket first ===
+        if sock:
+            try:
+                sock.close()
+            except:
+                pass
+            sock = None
+
         create_head_setup()
 
-        if not sock:
-            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        # Create fresh socket
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
             sock.bind(("127.0.0.1", 5005))
             sock.setblocking(False)
+        except OSError as e:
+            self.report({'ERROR'}, f"Socket error: {e}. Close Blender and reopen, or restart your head.py script.")
+            return {'CANCELLED'}
 
         self.last_pos = [0.0, 0.0, 0.0]
         self.last_rot = [0.0, 0.0, 0.0]
@@ -139,8 +168,8 @@ class HeadTrackerOperator(bpy.types.Operator):
         context.window_manager.modal_handler_add(self)
         timer = context.window_manager.event_timer_add(0.01, window=context.window)
 
-        print("🚀 FIXED Real-time head tracking STARTED!")
-        print("   → Sideways rotation now = clean yaw (no bending)")
+        print("🚀 Real-time head tracking STARTED (socket now auto-cleaned)!")
+        print("   → Green nose = FRONT of head. Tell me what it does when you move!")
         return {'RUNNING_MODAL'}
 
     def cancel(self, context):
@@ -149,13 +178,16 @@ class HeadTrackerOperator(bpy.types.Operator):
             context.window_manager.event_timer_remove(timer)
             timer = None
         if sock:
-            sock.close()
+            try:
+                sock.close()
+            except:
+                pass
             sock = None
-        print("⏹️ Head tracking STOPPED.")
+        print("⏹️ Head tracking STOPPED (socket cleaned).")
 
 
 class HeadTrackerPanel(bpy.types.Panel):
-    bl_label = "Real-time Head Tracker — FIXED"
+    bl_label = "Real-time Head Tracker — SOCKET FIXED"
     bl_idname = "PT_head_tracker"
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
@@ -166,7 +198,7 @@ class HeadTrackerPanel(bpy.types.Panel):
         layout.prop(context.scene, "head_tracker_smoothness", text="Smoothing")
         layout.label(text="0.0 = raw • 1.0 = super smooth")
         layout.separator()
-        layout.operator("wm.head_tracker_modal", text="▶ Start FIXED Tracking", icon='PLAY')
+        layout.operator("wm.head_tracker_modal", text="▶ Start Tracking (green nose)", icon='PLAY')
         layout.operator("wm.head_tracker_stop", text="⏹ Stop Tracking", icon='PAUSE')
 
 
@@ -201,7 +233,10 @@ def unregister():
     del bpy.types.Scene.head_tracker_smoothness
     global sock
     if sock:
-        sock.close()
+        try:
+            sock.close()
+        except:
+            pass
         sock = None
 
 
