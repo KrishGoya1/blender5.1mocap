@@ -32,28 +32,72 @@ BONE_NAMES = [
     "PINKY_MCP", "PINKY_PIP", "PINKY_DIP", "PINKY_TIP"
 ]
 
+# Hand connections (MediaPipe topology)
+HAND_CONNECTIONS = [
+    (0,1), (1,2), (2,3), (3,4),          # Thumb
+    (0,5), (5,6), (6,7), (7,8),          # Index
+    (5,9), (9,10), (10,11), (11,12),     # Middle
+    (9,13), (13,14), (14,15), (15,16),   # Ring
+    (13,17), (0,17), (17,18), (18,19), (19,20) # Pinky & Palm
+]
+
 def create_hand_setup():
-    """Creates armature + empty spherical empties for each landmark"""
+    """Creates an armature using standard standard bone connections"""
     if "HandTracker" in bpy.data.objects:
         return bpy.data.objects["HandTracker"]
 
     arm_data = bpy.data.armatures.new("HandArmature")
+    arm_data.display_type = 'OCTAHEDRAL'   # Standard clean bones
+    
     arm_obj = bpy.data.objects.new("HandTracker", arm_data)
     bpy.context.collection.objects.link(arm_obj)
     bpy.context.view_layer.objects.active = arm_obj
     arm_obj.location = (0, 0, 1.0)
 
-    # Note: Creating 21 distinct bones disconnected. We can also parent them.
-    # We will just map positions directly for now as simple root bones for exact visualization
     bpy.ops.object.mode_set(mode='EDIT')
+    
+    # 1. Create the 21 invisible tracking root points
     for name in BONE_NAMES:
-        bone = arm_data.edit_bones.new(name)
-        bone.head = (0, 0, 0)
-        bone.tail = (0, 0, 0.02)
-        bone.roll = 0.0
+        b = arm_data.edit_bones.new(name + "_root")
+        b.head = (0, 0, 0)
+        b.tail = (0, 0, 0.01) # Keep very small
+        b.hide = True         # Hide these from view
+        
+    # 2. Create the visual bones that connect the joints
+    conn_bones = []
+    for connection in HAND_CONNECTIONS:
+        name_a, name_b = BONE_NAMES[connection[0]], BONE_NAMES[connection[1]]
+        bone_name = f"Bone_{name_a}_to_{name_b}"
+        b = arm_data.edit_bones.new(bone_name)
+        b.head = (0, 0, 0)
+        b.tail = (0, 0, 0.1) # Arbitrary size, constraints handle the rest
+        conn_bones.append((bone_name, name_a + "_root", name_b + "_root"))
+        
     bpy.ops.object.mode_set(mode='OBJECT')
 
-    print("✅ Hand armature created with 21 trackable bones!")
+    # 3. Add dynamic constraints in Pose Mode
+    bpy.ops.object.mode_set(mode='POSE')
+    for (vis_bone, root_a, root_b) in conn_bones:
+        pbone = arm_obj.pose.bones.get(vis_bone)
+        if pbone:
+            # Move the start of the visual bone to root A
+            cl = pbone.constraints.new('COPY_LOCATION')
+            cl.target = arm_obj
+            cl.subtarget = root_a
+            
+            # Stretch the end of the visual bone to root B
+            st = pbone.constraints.new('STRETCH_TO')
+            st.target = arm_obj
+            st.subtarget = root_b
+            st.rest_length = 0.1 # Dynamic
+            
+    bpy.ops.object.mode_set(mode='OBJECT')
+    
+    # Clean up any leftover meshes from previous versions
+    if "HandMeshObj" in bpy.data.objects:
+        bpy.data.objects.remove(bpy.data.objects["HandMeshObj"], do_unlink=True)
+        
+    print("✅ Hand armature rebuilt using dynamic connected B-Bones!")
     return arm_obj
 
 
@@ -76,28 +120,22 @@ class HandTrackerOperator(bpy.types.Operator):
                     if arm_obj and arm_obj.type == 'ARMATURE':
                         landmarks = hand_data["landmarks"]
                         
-                        # Scale factor (MediaPipe returns normalized 0-1 coords, so we expand them)
-                        SCALE = 2.0
-                        
-                        # We use wrist as the main offset
-                        # X from MP = left/right
-                        # Y from MP = down/up in image space, so -Z in blender
-                        # Z from MP = depth away from camera
+                        # Scale factor back to a balanced viewport size (life-sized 1.0m box limit)
+                        SCALE = 1.0
                         
                         if not hasattr(self, "last_pos_dict"):
                             self.last_pos_dict = {}
 
                         for idx, bone_name in enumerate(BONE_NAMES):
-                            pose_bone = arm_obj.pose.bones.get(bone_name)
+                            # Important: Update the root tracking bones, not the display bones
+                            pose_bone = arm_obj.pose.bones.get(bone_name + "_root")
                             if pose_bone and idx < len(landmarks):
                                 lm = landmarks[idx]
                                 
-                                # Convert image coordinates to Blender space
-                                # Origin needs to be translated.
                                 target_pos = [
-                                    (lm[0] - 0.5) * SCALE,       # X axis
-                                    lm[2] * SCALE,               # Y axis (depth)
-                                    -(lm[1] - 0.5) * SCALE       # Z axis (vertical flip)
+                                    (lm[0] - 0.5) * SCALE,
+                                    lm[2] * SCALE,
+                                    -(lm[1] - 0.5) * SCALE
                                 ]
 
                                 if bone_name not in self.last_pos_dict:
