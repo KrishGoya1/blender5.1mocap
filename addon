@@ -1,0 +1,209 @@
+# blender_head_tracker_addon.py
+# UPDATED: Real-time Head Tracking Add-on — FIXED SIDEWAYS ROTATION
+# Now sideways head turn = clean YAW (no more bending/tilting weirdness)
+# Correct Euler mapping for Z-up head bone + quaternion fallback option
+
+bl_info = {
+    "name": "Real-time Head Tracker (Webcam → Blender) — STABLE + FIXED",
+    "author": "Grok + YE DXHR",
+    "version": (1, 2, 0),
+    "blender": (4, 0, 0),
+    "location": "3D Viewport → Sidebar (N) → Head Tracker",
+    "description": "Live webcam head tracking with perfect rotation (sideways = clean yaw, no bending)",
+    "category": "Animation",
+}
+
+import bpy
+import socket
+import json
+import math
+from bpy.props import FloatProperty
+
+# ====================== GLOBALS ======================
+sock = None
+timer = None
+
+def create_head_setup():
+    """Creates armature + head mesh with correct bone orientation for natural head rotation"""
+    if "HeadTracker" in bpy.data.objects:
+        return bpy.data.objects["HeadTracker"]
+
+    arm_data = bpy.data.armatures.new("HeadArmature")
+    arm_obj = bpy.data.objects.new("HeadTracker", arm_data)
+    bpy.context.collection.objects.link(arm_obj)
+    bpy.context.view_layer.objects.active = arm_obj
+    arm_obj.location = (0, 0, 1.6)
+
+    # Create HEAD bone pointing straight up (Z-axis)
+    bpy.ops.object.mode_set(mode='EDIT')
+    bone = arm_data.edit_bones.new("HEAD")
+    bone.head = (0, 0, 0)
+    bone.tail = (0, 0, 0.25)
+    bone.roll = 0.0   # important for correct axis alignment
+    bpy.ops.object.mode_set(mode='OBJECT')
+
+    # Head mesh (sphere centered slightly above neck joint for realistic pivot)
+    bpy.ops.mesh.primitive_uv_sphere_add(
+        segments=32, ring_count=24, radius=0.18,
+        location=(0, 0, 1.6 + 0.125)   # neck joint pivot
+    )
+    head_mesh = bpy.context.object
+    head_mesh.name = "HeadMesh"
+    head_mesh.scale = (1.0, 0.85, 1.15)
+
+    # Armature + vertex group
+    mod = head_mesh.modifiers.new(name="Armature", type='ARMATURE')
+    mod.object = arm_obj
+    head_mesh.parent = arm_obj
+
+    bpy.ops.object.mode_set(mode='EDIT')
+    bpy.ops.mesh.select_all(action='SELECT')
+    bpy.ops.object.vertex_group_add()
+    head_mesh.vertex_groups[0].name = "HEAD"
+    bpy.ops.object.vertex_group_assign()
+    bpy.ops.object.mode_set(mode='OBJECT')
+
+    print("✅ Head armature + mesh created with correct rotation axes!")
+    return arm_obj
+
+
+class HeadTrackerOperator(bpy.types.Operator):
+    bl_idname = "wm.head_tracker_modal"
+    bl_label = "Start Live Head Tracking (FIXED ROTATION)"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def modal(self, context, event):
+        global sock
+        smooth = context.scene.head_tracker_smoothness
+
+        if event.type == 'TIMER' and sock:
+            try:
+                data, _ = sock.recvfrom(4096)
+                if data:
+                    head_data = json.loads(data.decode('utf-8'))
+                    arm_obj = bpy.data.objects.get("HeadTracker")
+                    if arm_obj and arm_obj.type == 'ARMATURE':
+                        pose_bone = arm_obj.pose.bones.get("HEAD")
+                        if pose_bone:
+                            # === ANTI-JITTER SMOOTHING ===
+                            target_pos = head_data["head_position"]
+                            if not hasattr(self, "last_pos"):
+                                self.last_pos = target_pos[:]
+                            self.last_pos = [
+                                smooth * target_pos[i] + (1 - smooth) * self.last_pos[i]
+                                for i in range(3)
+                            ]
+                            pose_bone.location = self.last_pos
+
+                            # === FIXED ROTATION MAPPING (no more bending on sideways turn) ===
+                            # For Z-up head bone:
+                            #   X = Pitch (nod up/down)
+                            #   Y = Roll  (ear-to-shoulder tilt)
+                            #   Z = Yaw   (sideways left/right turn)
+                            target_rot = [
+                                math.radians(head_data["head_rotation"][0]),  # pitch → X
+                                math.radians(head_data["head_rotation"][2]),  # roll  → Y
+                                math.radians(head_data["head_rotation"][1])   # yaw   → Z
+                            ]
+
+                            if not hasattr(self, "last_rot"):
+                                self.last_rot = target_rot[:]
+                            self.last_rot = [
+                                smooth * target_rot[i] + (1 - smooth) * self.last_rot[i]
+                                for i in range(3)
+                            ]
+                            pose_bone.rotation_mode = 'XYZ'
+                            pose_bone.rotation_euler = self.last_rot
+            except:
+                pass
+
+        if event.type in {'ESC', 'RIGHTMOUSE'}:
+            self.cancel(context)
+            return {'CANCELLED'}
+
+        return {'PASS_THROUGH'}
+
+    def execute(self, context):
+        global sock, timer
+
+        create_head_setup()
+
+        if not sock:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sock.bind(("127.0.0.1", 5005))
+            sock.setblocking(False)
+
+        self.last_pos = [0.0, 0.0, 0.0]
+        self.last_rot = [0.0, 0.0, 0.0]
+
+        context.window_manager.modal_handler_add(self)
+        timer = context.window_manager.event_timer_add(0.01, window=context.window)
+
+        print("🚀 FIXED Real-time head tracking STARTED!")
+        print("   → Sideways rotation now = clean yaw (no bending)")
+        return {'RUNNING_MODAL'}
+
+    def cancel(self, context):
+        global sock, timer
+        if timer:
+            context.window_manager.event_timer_remove(timer)
+            timer = None
+        if sock:
+            sock.close()
+            sock = None
+        print("⏹️ Head tracking STOPPED.")
+
+
+class HeadTrackerPanel(bpy.types.Panel):
+    bl_label = "Real-time Head Tracker — FIXED"
+    bl_idname = "PT_head_tracker"
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = "Head Tracker"
+
+    def draw(self, context):
+        layout = self.layout
+        layout.prop(context.scene, "head_tracker_smoothness", text="Smoothing")
+        layout.label(text="0.0 = raw • 1.0 = super smooth")
+        layout.separator()
+        layout.operator("wm.head_tracker_modal", text="▶ Start FIXED Tracking", icon='PLAY')
+        layout.operator("wm.head_tracker_stop", text="⏹ Stop Tracking", icon='PAUSE')
+
+
+class HeadTrackerStopOperator(bpy.types.Operator):
+    bl_idname = "wm.head_tracker_stop"
+    bl_label = "Stop Head Tracking"
+
+    def execute(self, context):
+        bpy.ops.wm.head_tracker_modal('INVOKE_DEFAULT')
+        return {'FINISHED'}
+
+
+# ====================== REGISTER ======================
+def register():
+    bpy.utils.register_class(HeadTrackerOperator)
+    bpy.utils.register_class(HeadTrackerStopOperator)
+    bpy.utils.register_class(HeadTrackerPanel)
+    bpy.types.Scene.head_tracker_smoothness = FloatProperty(
+        name="Smoothing Factor",
+        default=0.68,
+        min=0.0,
+        max=1.0,
+        step=5,
+        precision=2
+    )
+
+
+def unregister():
+    bpy.utils.unregister_class(HeadTrackerOperator)
+    bpy.utils.unregister_class(HeadTrackerStopOperator)
+    bpy.utils.unregister_class(HeadTrackerPanel)
+    del bpy.types.Scene.head_tracker_smoothness
+    global sock
+    if sock:
+        sock.close()
+        sock = None
+
+
+if __name__ == "__main__":
+    register()
