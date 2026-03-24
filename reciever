@@ -1,0 +1,274 @@
+# ══════════════════════════════════════════════════════════════════════════════
+#  AUTO-MOCAP SETUP & DRIVER (FIXED VERSION)
+#  Paste into Blender Text Editor → Run Script → Check Sidebar (N)
+# ══════════════════════════════════════════════════════════════════════════════
+import bpy
+import socket
+import threading
+import struct
+import math
+from mathutils import Vector
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  CONFIGURATION
+# ══════════════════════════════════════════════════════════════════════════════
+PORT = 7400
+SCALE = 2.5          # Size of the avatar in Blender units
+MIRROR_X = True      # True = Mirror webcam (usually needed)
+ARMATURE_NAME = "Armature" # Change if your rig has a different name
+
+# Mapping: OSC Address → Bone Name → Empty Name
+MOCAP_MAP = {
+    "/pose/hips":          ("mixamorig:Hips",          "mocap_hips"),
+    "/pose/spine":         ("mixamorig:Spine2",        "mocap_spine"),
+    "/pose/head":          ("mixamorig:Head",          "mocap_head"),
+    "/pose/left_shoulder": ("mixamorig:LeftShoulder",  "mocap_l_shoulder"),
+    "/pose/left_elbow":    ("mixamorig:LeftArm",       "mocap_l_elbow"),
+    "/pose/left_wrist":    ("mixamorig:LeftHand",      "mocap_l_wrist"),
+    "/pose/right_shoulder":("mixamorig:RightShoulder", "mocap_r_shoulder"),
+    "/pose/right_elbow":   ("mixamorig:RightArm",      "mocap_r_elbow"),
+    "/pose/right_wrist":   ("mixamorig:RightHand",     "mocap_r_wrist"),
+    "/pose/left_hip":      ("mixamorig:LeftUpLeg",     "mocap_l_hip"),
+    "/pose/left_knee":     ("mixamorig:LeftLeg",       "mocap_l_knee"),
+    "/pose/left_ankle":    ("mixamorig:LeftFoot",      "mocap_l_ankle"),
+    "/pose/right_hip":     ("mixamorig:RightUpLeg",    "mocap_r_hip"),
+    "/pose/right_knee":    ("mixamorig:RightLeg",      "mocap_r_knee"),
+    "/pose/right_ankle":   ("mixamorig:RightFoot",     "mocap_r_ankle"),
+}
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  GLOBAL STATE
+# ══════════════════════════════════════════════════════════════════════════════
+_lock = threading.Lock()
+_landmarks = {}
+_running = False
+_sock = None
+_timer = None
+_setup_done = False
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  NETWORK LISTENER (Thread)
+# ══════════════════════════════════════════════════════════════════════════════
+def _osc_str(data, p):
+    end = data.index(b'\x00', p)
+    s = data[p:end].decode('utf-8', errors='replace')
+    p = end + 1
+    p += (4 - p % 4) % 4
+    return s, p
+
+def _decode_osc(data):
+    try:
+        addr, p = _osc_str(data, 0)
+        tags, p = _osc_str(data, p)
+        if not tags.startswith(','): return None, []
+        vals = []
+        for t in tags[1:]:
+            if t == 'f': 
+                vals.append(struct.unpack('>f', data[p:p+4])[0])
+                p += 4
+            elif t == 'i':
+                vals.append(struct.unpack('>i', data[p:p+4])[0])
+                p += 4
+        return addr, vals
+    except: return None, []
+
+def _listener_thread():
+    global _sock, _running
+    _sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    _sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    _sock.settimeout(1.0)
+    _sock.bind(("0.0.0.0", PORT))
+    print(f"[Mocap] Listening on port {PORT}...")
+    
+    while _running:
+        try:
+            raw, _ = _sock.recvfrom(4096)
+        except socket.timeout:
+            continue
+        except Exception as e:
+            if _running: print(f"[Mocap] Socket Error: {e}")
+            break
+        
+        addr, vals = _decode_osc(raw)
+        if addr and addr in MOCAP_MAP and len(vals) >= 3:
+            x = (0.5 - vals[0]) if MIRROR_X else (vals[0] - 0.5)
+            y = (vals[2] - 0.5) * -1.0
+            z = (0.5 - vals[1])
+            
+            pos = Vector((x * SCALE, y * SCALE, z * SCALE))
+            
+            with _lock:
+                _landmarks[addr] = pos
+    
+    _sock.close()
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  MAIN LOOP (Timer)
+# ══════════════════════════════════════════════════════════════════════════════
+def update_mocap():
+    if not _running: return
+    
+    with _lock:
+        data = dict(_landmarks)
+    
+    for addr, pos in data.items():
+        empty_name = MOCAP_MAP[addr][1]
+        empty = bpy.data.objects.get(empty_name)
+        if empty:
+            empty.location = empty.location.lerp(pos, 0.5)
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  SETUP FUNCTIONS
+# ══════════════════════════════════════════════════════════════════════════════
+def setup_rig():
+    global _setup_done
+    obj = bpy.context.active_object
+    if not obj or obj.type != 'ARMATURE':
+        print("[Mocap] Please select an Armature first!")
+        return False
+    
+    print("[Mocap] Setting up Empties and Constraints...")
+    
+    for addr, (bone_name, empty_name) in MOCAP_MAP.items():
+        empty = bpy.data.objects.get(empty_name)
+        if not empty:
+            empty = bpy.data.objects.new(empty_name, None)
+            bpy.context.collection.objects.link(empty)
+            empty.empty_display_type = 'SPHERE'
+            empty.empty_display_size = 0.2
+        
+        if bone_name not in obj.pose.bones:
+            print(f"[Mocap] Warning: Bone '{bone_name}' not found. Skipping.")
+            continue
+            
+        pbone = obj.pose.bones[bone_name]
+        constraint_name = f"MocapTrack_{empty_name}"
+        
+        if constraint_name in pbone.constraints:
+            pbone.constraints.remove(pbone.constraints[constraint_name])
+        
+        # FIXED: Removed up_axis (not available on Damped Track)
+        c = pbone.constraints.new('DAMPED_TRACK')
+        c.name = constraint_name
+        c.target = empty
+        c.track_axis = 'TRACK_Y'  # Mixamo bones usually point along Y
+        
+    _setup_done = True
+    print("[Mocap] Setup Complete.")
+    return True
+
+def cleanup_rig():
+    global _setup_done
+    print("[Mocap] Cleaning up...")
+    for addr, (bone_name, empty_name) in MOCAP_MAP.items():
+        empty = bpy.data.objects.get(empty_name)
+        if empty:
+            bpy.data.objects.remove(empty, do_unlink=True)
+    
+    obj = bpy.context.active_object
+    if obj and obj.type == 'ARMATURE':
+        for pbone in obj.pose.bones:
+            for c in pbone.constraints:
+                if c.name.startswith("MocapTrack_"):
+                    pbone.constraints.remove(c)
+    
+    _setup_done = False
+    print("[Mocap] Cleanup Complete.")
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  UI PANEL
+# ══════════════════════════════════════════════════════════════════════════════
+class MOCAP_PT_panel(bpy.types.Panel):
+    bl_label = "Auto Mocap"
+    bl_idname = "MOCAP_PT_panel"
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = "Auto Mocap"
+    
+    def draw(self, context):
+        layout = self.layout
+        box = layout.box()
+        box.label(text="1. Setup", icon='MODIFIER')
+        if _setup_done:
+            box.label(text="Rig Ready", icon='CHECKMARK')
+            op = box.operator("mocap.cleanup", icon='TRASH')
+        else:
+            box.operator("mocap.setup", icon='ADD')
+            box.label(text="Select Armature First", icon='INFO')
+        
+        box = layout.box()
+        box.label(text="2. Track", icon='NETWORK_DRIVE')
+        if _running:
+            box.label(text="Tracking Active", icon='REC')
+            box.operator("mocap.stop", icon='PAUSE')
+        else:
+            box.operator("mocap.start", icon='PLAY')
+            if not _setup_done:
+                box.label(text="Setup Rig First!", icon='ERROR')
+
+class MOCAP_OT_setup(bpy.types.Operator):
+    bl_idname = "mocap.setup"
+    bl_label = "Setup Rig"
+    def execute(self, context):
+        if setup_rig():
+            self.report({'INFO'}, "Rig Setup Complete")
+        else:
+            self.report({'ERROR'}, "Select an Armature!")
+        return {'FINISHED'}
+
+class MOCAP_OT_cleanup(bpy.types.Operator):
+    bl_idname = "mocap.cleanup"
+    bl_label = "Remove Rig"
+    def execute(self, context):
+        cleanup_rig()
+        return {'FINISHED'}
+
+class MOCAP_OT_start(bpy.types.Operator):
+    bl_idname = "mocap.start"
+    bl_label = "Start Tracking"
+    def execute(self, context):
+        global _running, _timer
+        if not _setup_done:
+            self.report({'ERROR'}, "Please Setup Rig First!")
+            return {'CANCELLED'}
+        _running = True
+        threading.Thread(target=_listener_thread, daemon=True).start()
+        _timer = context.window_manager.event_timer_add(1/60, window=context.window)
+        context.window_manager.modal_handler_add(self)
+        return {'RUNNING_MODAL'}
+    
+    def modal(self, context, event):
+        if event.type == 'TIMER':
+            if not _running:
+                context.window_manager.event_timer_remove(_timer)
+                return {'CANCELLED'}
+            update_mocap()
+        return {'PASS_THROUGH'}
+    
+    def cancel(self, context):
+        global _running
+        _running = False
+
+class MOCAP_OT_stop(bpy.types.Operator):
+    bl_idname = "mocap.stop"
+    bl_label = "Stop Tracking"
+    def execute(self, context):
+        global _running
+        _running = False
+        return {'FINISHED'}
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  REGISTER
+# ══════════════════════════════════════════════════════════════════════════════
+classes = (MOCAP_PT_panel, MOCAP_OT_setup, MOCAP_OT_cleanup, MOCAP_OT_start, MOCAP_OT_stop)
+
+def register():
+    for c in classes:
+        bpy.utils.register_class(c)
+
+def unregister():
+    for c in classes:
+        bpy.utils.unregister_class(c)
+
+if __name__ == "__main__":
+    register()
