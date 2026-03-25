@@ -42,12 +42,12 @@ HAND_CONNECTIONS = [
 ]
 
 def create_hand_setup():
-    """Creates a correct rigid FK armature where bones maintain actual length"""
+    """Creates an armature using standard standard bone connections"""
     if "HandTracker" in bpy.data.objects:
         return bpy.data.objects["HandTracker"]
 
     arm_data = bpy.data.armatures.new("HandArmature")
-    arm_data.display_type = 'OCTAHEDRAL'
+    arm_data.display_type = 'OCTAHEDRAL'   # Standard clean bones
     
     arm_obj = bpy.data.objects.new("HandTracker", arm_data)
     bpy.context.collection.objects.link(arm_obj)
@@ -60,71 +60,45 @@ def create_hand_setup():
     for name in BONE_NAMES:
         b = arm_data.edit_bones.new(name + "_root")
         b.head = (0, 0, 0)
-        b.tail = (0, 0, 0.01)
-        b.hide = True
+        b.tail = (0, 0, 0.01) # Keep very small
+        b.hide = True         # Hide these from view
         
-    # 2. Build explicit finger chains with realistic fixed lengths
-    chains = {
-        "Thumb": {'nodes': [0, 1, 2, 3, 4], 'lengths': [0.06, 0.05, 0.04, 0.03]},
-        "Index": {'nodes': [0, 5, 6, 7, 8], 'lengths': [0.12, 0.06, 0.04, 0.03]},
-        "Middle": {'nodes': [0, 9, 10, 11, 12], 'lengths': [0.12, 0.07, 0.045, 0.035]},
-        "Ring": {'nodes': [0, 13, 14, 15, 16], 'lengths': [0.11, 0.06, 0.04, 0.03]},
-        "Pinky": {'nodes': [0, 17, 18, 19, 20], 'lengths': [0.10, 0.045, 0.03, 0.025]}
-    }
-
-    wrist_edit = arm_data.edit_bones.new("Wrist_Base")
-    wrist_edit.head = (0, 0, 0)
-    wrist_edit.tail = (0, 0.05, 0)
-    
-    vis_bones_data = [] # (bone_name, target_root)
-
-    for finger, data in chains.items():
-        nodes = data['nodes']
-        lengths = data['lengths']
-        parent_bone = wrist_edit
+    # 2. Create the visual bones that connect the joints
+    conn_bones = []
+    for connection in HAND_CONNECTIONS:
+        name_a, name_b = BONE_NAMES[connection[0]], BONE_NAMES[connection[1]]
+        bone_name = f"Bone_{name_a}_to_{name_b}"
+        b = arm_data.edit_bones.new(bone_name)
+        b.head = (0, 0, 0)
+        b.tail = (0, 0, 0.1) # Arbitrary size, constraints handle the rest
+        conn_bones.append((bone_name, name_a + "_root", name_b + "_root"))
         
-        for i in range(4):
-            b_name = f"{finger}_{i}"
-            b = arm_data.edit_bones.new(b_name)
-            
-            # Start at parent's tail
-            start_pos = (parent_bone.tail[0], parent_bone.tail[1], parent_bone.tail[2]) if parent_bone != wrist_edit else (wrist_edit.head[0], wrist_edit.head[1], wrist_edit.head[2])
-            b.head = start_pos
-            b.tail = (start_pos[0], start_pos[1] + lengths[i], start_pos[2])
-            
-            if parent_bone != wrist_edit:
-                b.parent = parent_bone
-                b.use_connect = True
-            else:
-                b.parent = wrist_edit
-                b.use_connect = False
-                
-            parent_bone = b
-            vis_bones_data.append((b_name, BONE_NAMES[nodes[i+1]] + "_root"))
-
     bpy.ops.object.mode_set(mode='OBJECT')
 
-    # 3. Add dynamic Rotation Constraints in Pose Mode
+    # 3. Add dynamic constraints in Pose Mode
     bpy.ops.object.mode_set(mode='POSE')
-    
-    p_wrist = arm_obj.pose.bones.get("Wrist_Base")
-    cl = p_wrist.constraints.new('COPY_LOCATION')
-    cl.target = arm_obj
-    cl.subtarget = BONE_NAMES[0] + "_root"
-    
-    for vis_bone, target_root in vis_bones_data:
+    for (vis_bone, root_a, root_b) in conn_bones:
         pbone = arm_obj.pose.bones.get(vis_bone)
         if pbone:
-            dt = pbone.constraints.new('DAMPED_TRACK')
-            dt.target = arm_obj
-            dt.subtarget = target_root
+            # Move the start of the visual bone to root A
+            cl = pbone.constraints.new('COPY_LOCATION')
+            cl.target = arm_obj
+            cl.subtarget = root_a
+            
+            # Stretch the end of the visual bone to root B
+            st = pbone.constraints.new('STRETCH_TO')
+            st.target = arm_obj
+            st.subtarget = root_b
+            st.volume = 'NO_VOLUME'
+            st.rest_length = 0.1 # Dynamic
             
     bpy.ops.object.mode_set(mode='OBJECT')
     
+    # Clean up any leftover meshes from previous versions
     if "HandMeshObj" in bpy.data.objects:
         bpy.data.objects.remove(bpy.data.objects["HandMeshObj"], do_unlink=True)
         
-    print("✅ Hand armature rebuilt using rigid anatomical FK bones!")
+    print("✅ Hand armature rebuilt using dynamic connected B-Bones!")
     return arm_obj
 
 
