@@ -40,7 +40,7 @@ def result_callback(result: vision.HandLandmarkerResult, output_image: mp.Image,
 options = HandLandmarkerOptions(
     base_options=BaseOptions(model_asset_path=MODEL_PATH),
     running_mode=VisionRunningMode.LIVE_STREAM,
-    num_hands=1,
+    num_hands=2,
     min_hand_detection_confidence=0.5,
     min_hand_presence_confidence=0.5,
     min_tracking_confidence=0.5,
@@ -86,26 +86,27 @@ while cap.isOpened():
     landmarker.detect_async(mp_image, frame_timestamp)
 
     if latest_result and latest_result.hand_landmarks:
-        # Get the first tracked hand
-        hand_landmarks = latest_result.hand_landmarks[0]
-        handedness = latest_result.handedness[0][0].category_name  # "Left" or "Right"
-        
-        # Package the 21 landmarks into a structure Blender can use
-        # Landmarks are normalized, we can use the x, y, z directly and scale them in Blender
-        # Remember: Z is relative depth to the wrist here.
-        landmarks_data = []
-        for lm in hand_landmarks:
-            landmarks_data.append([lm.x, lm.y, lm.z])
+        hands_data = []
+        for i in range(len(latest_result.hand_landmarks)):
+            hand_landmarks = latest_result.hand_landmarks[i]
+            handedness = latest_result.handedness[i][0].category_name  # "Left" or "Right"
             
-        hand_data = {
-            "handedness": handedness,
-            "landmarks": landmarks_data
-        }
+            # Package the 21 landmarks into a structure Blender can use
+            # Landmarks are normalized, we can use the x, y, z directly and scale them in Blender
+            # Remember: Z is relative depth to the wrist here.
+            landmarks_data = []
+            for lm in hand_landmarks:
+                landmarks_data.append([lm.x, lm.y, lm.z])
+                
+            hands_data.append({
+                "handedness": handedness,
+                "landmarks": landmarks_data
+            })
 
         # Send data via UDP
         if time.time() - last_send_time > SEND_RATE:
             try:
-                sock.sendto(json.dumps(hand_data).encode('utf-8'), (UDP_IP, UDP_PORT))
+                sock.sendto(json.dumps(hands_data).encode('utf-8'), (UDP_IP, UDP_PORT))
                 last_send_time = time.time()
             except:
                 pass
@@ -113,20 +114,24 @@ while cap.isOpened():
         # Draw on frame for visual debug natively with OpenCV
         h, w, _ = frame.shape
         
-        # Convert landmarks to pixel coordinates
-        px_coords = []
-        for lm in hand_landmarks:
-            cx, cy = int(lm.x * w), int(lm.y * h)
-            px_coords.append((cx, cy))
-            cv2.circle(frame, (cx, cy), 5, (255, 0, 0), cv2.FILLED)
-            
-        # Draw connections
-        for connection in HAND_CONNECTIONS:
-            pt1 = px_coords[connection[0]]
-            pt2 = px_coords[connection[1]]
-            cv2.line(frame, pt1, pt2, (0, 255, 0), 2)
+        for i in range(len(latest_result.hand_landmarks)):
+            hand_landmarks = latest_result.hand_landmarks[i]
+            handedness = latest_result.handedness[i][0].category_name
+            # Convert landmarks to pixel coordinates
+            px_coords = []
+            for lm in hand_landmarks:
+                cx, cy = int(lm.x * w), int(lm.y * h)
+                px_coords.append((cx, cy))
+                cv2.circle(frame, (cx, cy), 5, (255, 0, 0), cv2.FILLED)
+                
+            # Draw connections
+            for connection in HAND_CONNECTIONS:
+                pt1 = px_coords[connection[0]]
+                pt2 = px_coords[connection[1]]
+                cv2.line(frame, pt1, pt2, (0, 255, 0), 2)
 
-        cv2.putText(frame, f"Tracking: {handedness} Hand", (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
+            y_pos = 30 + (i * 30)
+            cv2.putText(frame, f"Tracking: {handedness} Hand", (10, y_pos), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
     else:
         cv2.putText(frame, "No Hand Detected", (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
 

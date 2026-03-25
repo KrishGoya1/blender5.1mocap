@@ -41,15 +41,16 @@ HAND_CONNECTIONS = [
     (13,17), (0,17), (17,18), (18,19), (19,20) # Pinky & Palm
 ]
 
-def create_hand_setup():
+def create_hand_setup(handedness):
     """Creates an armature using standard standard bone connections"""
-    if "HandTracker" in bpy.data.objects:
-        return bpy.data.objects["HandTracker"]
+    obj_name = "HandTracker_" + handedness
+    if obj_name in bpy.data.objects:
+        return bpy.data.objects[obj_name]
 
-    arm_data = bpy.data.armatures.new("HandArmature")
+    arm_data = bpy.data.armatures.new("HandArmature_" + handedness)
     arm_data.display_type = 'OCTAHEDRAL'   # Standard clean bones
     
-    arm_obj = bpy.data.objects.new("HandTracker", arm_data)
+    arm_obj = bpy.data.objects.new(obj_name, arm_data)
     bpy.context.collection.objects.link(arm_obj)
     bpy.context.view_layer.objects.active = arm_obj
     arm_obj.location = (0, 0, 1.0)
@@ -115,39 +116,45 @@ class HandTrackerOperator(bpy.types.Operator):
             try:
                 data, _ = sock.recvfrom(8192)
                 if data:
-                    hand_data = json.loads(data.decode('utf-8'))
-                    arm_obj = bpy.data.objects.get("HandTracker")
-                    
-                    if arm_obj and arm_obj.type == 'ARMATURE':
-                        landmarks = hand_data["landmarks"]
+                    hands_data = json.loads(data.decode('utf-8'))
+                    if isinstance(hands_data, dict):
+                        hands_data = [hands_data]
                         
-                        # Scale factor back to a balanced viewport size (life-sized 1.0m box limit)
-                        SCALE = 1.0
+                    for hand_data in hands_data:
+                        handedness = hand_data.get("handedness", "Left")
+                        arm_obj = bpy.data.objects.get("HandTracker_" + handedness)
                         
-                        if not hasattr(self, "last_pos_dict"):
-                            self.last_pos_dict = {}
+                        if arm_obj and arm_obj.type == 'ARMATURE':
+                            landmarks = hand_data["landmarks"]
+                            
+                            # Scale factor back to a balanced viewport size (life-sized 1.0m box limit)
+                            SCALE = 1.0
+                            
+                            if not hasattr(self, "last_pos_dict"):
+                                self.last_pos_dict = {}
 
-                        for idx, bone_name in enumerate(BONE_NAMES):
-                            # Important: Update the root tracking bones, not the display bones
-                            pose_bone = arm_obj.pose.bones.get(bone_name + "_root")
-                            if pose_bone and idx < len(landmarks):
-                                lm = landmarks[idx]
-                                
-                                target_pos = [
-                                    (lm[0] - 0.5) * SCALE,
-                                    -lm[1] * SCALE,
-                                    -(lm[2] - 0.5) * SCALE
-                                ]
-
-                                if bone_name not in self.last_pos_dict:
-                                    self.last_pos_dict[bone_name] = target_pos[:]
+                            for idx, bone_name in enumerate(BONE_NAMES):
+                                # Important: Update the root tracking bones, not the display bones
+                                pose_bone = arm_obj.pose.bones.get(bone_name + "_root")
+                                if pose_bone and idx < len(landmarks):
+                                    lm = landmarks[idx]
                                     
-                                self.last_pos_dict[bone_name] = [
-                                    smooth * target_pos[i] + (1 - smooth) * self.last_pos_dict[bone_name][i]
-                                    for i in range(3)
-                                ]
-                                
-                                pose_bone.location = self.last_pos_dict[bone_name]
+                                    target_pos = [
+                                        (lm[0] - 0.5) * SCALE,
+                                        -lm[1] * SCALE,
+                                        -(lm[2] - 0.5) * SCALE
+                                    ]
+
+                                    dict_key = f"{handedness}_{bone_name}"
+                                    if dict_key not in self.last_pos_dict:
+                                        self.last_pos_dict[dict_key] = target_pos[:]
+                                        
+                                    self.last_pos_dict[dict_key] = [
+                                        smooth * target_pos[i] + (1 - smooth) * self.last_pos_dict[dict_key][i]
+                                        for i in range(3)
+                                    ]
+                                    
+                                    pose_bone.location = self.last_pos_dict[dict_key]
 
             except socket.error as e:
                 pass # Socket non-blocking exception, ignoring
@@ -169,7 +176,8 @@ class HandTrackerOperator(bpy.types.Operator):
                 pass
             sock = None
 
-        create_hand_setup()
+        create_hand_setup("Left")
+        create_hand_setup("Right")
 
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
