@@ -118,9 +118,9 @@ class HeadTrackerOperator(bpy.types.Operator):
 
                             # Rotation (MediaPipe → Blender)
                             target_rot = [
-                                math.radians(head_data["head_rotation"][2]),  # Pitch → X
-                                math.radians(head_data["head_rotation"][1]),  # Roll  -> Y
-                                math.radians(head_data["head_rotation"][0])   # Yaw   → Z
+                                math.radians(-head_data["head_rotation"][2]),  # Pitch → X
+                                math.radians(head_data["head_rotation"][0]),  # Roll  -> Y
+                                math.radians(head_data["head_rotation"][1])   # Yaw   → Z
                             ]
 
                             if not hasattr(self, "last_rot"):
