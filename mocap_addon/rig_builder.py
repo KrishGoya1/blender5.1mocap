@@ -145,3 +145,60 @@ def create_head_setup():
 
     print("✅ Head with visible green nose (FRONT) created!")
     return arm_obj
+
+def create_torso_setup():
+    """Creates a torso armature"""
+    if "TorsoTracker" in bpy.data.objects:
+        return bpy.data.objects["TorsoTracker"]
+
+    arm_data = bpy.data.armatures.new("TorsoArmature")
+    arm_data.display_type = 'OCTAHEDRAL'
+    arm_obj = bpy.data.objects.new("TorsoTracker", arm_data)
+    bpy.context.collection.objects.link(arm_obj)
+    bpy.context.view_layer.objects.active = arm_obj
+    arm_obj.location = (0, 0, 1.0)
+
+    bpy.ops.object.mode_set(mode='EDIT')
+    
+    # 33 landmarks for Pose. Let's just create points for 11, 12, 23, 24 for now
+    bones = ["SHOULDER_L", "SHOULDER_R", "HIP_L", "HIP_R"]
+    for name in bones:
+        b = arm_data.edit_bones.new(name + "_root")
+        b.head = (0, 0, 0)
+        b.tail = (0, 0, 0.05)
+        b.hide = True
+
+    # Vis bones
+    connections = [
+        ("SHOULDER_L", "SHOULDER_R"),
+        ("SHOULDER_L", "HIP_L"),
+        ("SHOULDER_R", "HIP_R"),
+        ("HIP_L", "HIP_R")
+    ]
+    
+    conn_bones = []
+    for (a, b) in connections:
+        bone_name = f"Bone_{a}_to_{b}"
+        vis_b = arm_data.edit_bones.new(bone_name)
+        vis_b.head = (0, 0, 0)
+        vis_b.tail = (0, 0, 0.1)
+        conn_bones.append((bone_name, a + "_root", b + "_root"))
+
+    bpy.ops.object.mode_set(mode='OBJECT')
+    bpy.ops.object.mode_set(mode='POSE')
+    
+    for (vis_bone, root_a, root_b) in conn_bones:
+        pbone = arm_obj.pose.bones.get(vis_bone)
+        if pbone:
+            cl = pbone.constraints.new('COPY_LOCATION')
+            cl.target = arm_obj
+            cl.subtarget = root_a
+            st = pbone.constraints.new('STRETCH_TO')
+            st.target = arm_obj
+            st.subtarget = root_b
+            st.volume = 'NO_VOLUME'
+            st.rest_length = 0.5
+
+    bpy.ops.object.mode_set(mode='OBJECT')
+    print("✅ Torso armature created!")
+    return arm_obj

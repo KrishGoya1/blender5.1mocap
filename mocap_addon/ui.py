@@ -26,6 +26,14 @@ class MocapTrackerPanel(bpy.types.Panel):
         row.operator("wm.head_tracker_modal", text="▶ Start", icon='PLAY')
         row.operator("wm.head_tracker_stop", text="⏹ Stop", icon='PAUSE')
         
+        # Torso Tracker Section
+        box = layout.box()
+        box.label(text="Torso Tracking", icon='CON_ARMATURE')
+        box.prop(context.scene, "torso_tracker_smoothness", text="Smoothing")
+        row = box.row(align=True)
+        row.operator("wm.torso_tracker_modal", text="▶ Start", icon='PLAY')
+        row.operator("wm.torso_tracker_stop", text="⏹ Stop", icon='PAUSE')
+        
         layout.label(text="Smoothing: 0.0 = raw • 1.0 = smooth")
 
 def register():
