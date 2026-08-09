@@ -91,7 +91,7 @@ def create_head_setup():
     arm_obj = bpy.data.objects.new("HeadTracker", arm_data)
     bpy.context.collection.objects.link(arm_obj)
     bpy.context.view_layer.objects.active = arm_obj
-    arm_obj.location = (0, 0, 1.6)
+    arm_obj.location = (0, 0, 0)
 
     # HEAD bone
     bpy.ops.object.mode_set(mode='EDIT')
@@ -104,7 +104,7 @@ def create_head_setup():
     # Head mesh
     bpy.ops.mesh.primitive_uv_sphere_add(
         segments=32, ring_count=24, radius=0.18,
-        location=(0, 0, 1.6 + 0.125)
+        location=(0, 0,0.125)
     )
     head_mesh = bpy.context.object
     head_mesh.name = "HeadMesh"
@@ -116,7 +116,7 @@ def create_head_setup():
         radius1=0.045,
         radius2=0.0,
         depth=0.14,
-        location=(0, 0.22, 1.6 + 0.125 + 0.02)
+        location=(0, 0.22,0.125 + 0.02)
     )
     nose = bpy.context.object
     nose.name = "Nose_Front"
